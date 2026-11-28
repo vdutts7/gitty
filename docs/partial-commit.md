@@ -68,20 +68,26 @@ Canonical test: `tests/holdback-reason.smoke.sh`
 ```
 
 
-## Path chunking
+## Atomic snapshots and commit timeout
 
-Large dirty trees commit in batches so a long run still lands subsets.
+Every run stages the complete dirty tree and creates one snapshot commit. Gitty
+never splits a snapshot by arbitrary path count: hook policy, push holdback, and
+retry all operate on that one commit.
 
-| Knob | Default | Effect |
-|------|---------|--------|
-| `GITTY_CHUNK_PATHS` | `80` | paths per commit; `0` disables (one `git add -A`) |
-| `GITTY_COMMIT_BUDGET_SEC` | `90` | stop starting new chunk commits after N seconds; `0` = no cap |
+Partial success remains available only through explicit holdback. A hook must
+name a holdable offender; Gitty removes that path and retries the atomic commit
+once. Opaque hook failures leave the index unchanged and stop before push.
 
-Holdback still runs inside each batch. Leftover dirty paths stay for the next `gitty` run.
+Slow or stuck commit hooks can be bounded explicitly:
 
 ```bash
-GITTY_CHUNK_PATHS=40 GITTY_COMMIT_BUDGET_SEC=120 gitty "backup" /path/to/repo
+GITTY_COMMIT_TIMEOUT_SEC=120 gitty "backup" /path/to/repo
 ```
+
+The default is `0` (unlimited) because hook runtime is repository policy. On
+timeout, Gitty terminates the commit and its hook process tree, preserves the
+staged index, exits nonzero, and does not push. `GITTY_COMMIT_BUDGET_SEC` remains
+as a compatibility alias. `GITTY_CHUNK_PATHS` is deprecated and ignored.
 
 ## Push retry
 

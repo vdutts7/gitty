@@ -19,7 +19,7 @@ gitty [commit_message] [root_dir]
 2. auto-register `ndjson-union` if `.gitattributes` asks and clone lacks driver
 3. README cache-bust (when README differs from HEAD)
 4. `git add -A` + partial holdback — [partial-commit.md](partial-commit.md)
-5. `git commit`
+5. one atomic `git commit` (optional `GITTY_COMMIT_TIMEOUT_SEC`)
 6. additive sync (fetch + rebase/`--force-with-lease`); `GITTY_FORCE=1` → `push -f`
 
 ### Examples
@@ -28,6 +28,7 @@ gitty [commit_message] [root_dir]
 gitty "fix bug" /Users/you/projects/my-repo
 gitty "wip"                    # root = $PWD
 gitty                          # prompts
+GITTY_COMMIT_TIMEOUT_SEC=120 gitty "backup" /path/to/repo
 ```
 
 ## gittylfs

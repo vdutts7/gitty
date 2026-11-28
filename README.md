@@ -252,6 +252,13 @@ gitty -v
 
 `GITTY_PARTIAL=1` default. Park-only: `GITTY_PARTIAL=0`. Bulldoze: `GITTY_FORCE=1`.
 
+Each run is one atomic snapshot (`git add -A` → one commit). Opt-in commit
+wall-clock: `GITTY_COMMIT_TIMEOUT_SEC` (default `0` = unlimited). On timeout,
+Gitty kills the commit/hook process tree, keeps the index, exits nonzero, and
+does not push. `GITTY_COMMIT_BUDGET_SEC` is a compatibility alias.
+`GITTY_CHUNK_PATHS` is deprecated and ignored. Detail:
+[`docs/partial-commit`](docs/partial-commit%2Emd#atomic-snapshots-and-commit-timeout).
+
 Integration preserves configured Git clean/smudge filters. If Git's internal
 merge snapshot fails on a filtered worktree, gitty computes the clean merge
 tree from Git objects, runs merge hooks against that tree, and restores only
@@ -352,6 +359,7 @@ Git does not store `chflags`. Pre-commit syncs tracked `uchg` into
 | holdback | oversized / submodule / push-reject / hook-reject / pre-push script-crash left unstaged |
 | `[CODE] reason` | catalog match for pre-commit reject (else offender stderr line) |
 | drip retry | hook emitted `GITTY_HOLDBACK` records; one aggregate unstage; one bounded commit retry |
+| timeout | `GITTY_COMMIT_TIMEOUT_SEC` hit; commit/hook tree killed; index preserved; no push |
 | plunge | oversized blob was buried in local-only history; original tip trapped, clean range rebuilt |
 | park | nothing could land; `bak/pending-merge-*` + `remote-snapshot-*` |
 | merge error | original Git diagnostic; exit 2; no conflict parking |
@@ -366,6 +374,7 @@ as parked conflicts. Any in-progress merge is left in place for manual recovery.
 | problem | fix | stability | why |
 |---|---|---|---|
 | one unresolvable file parks whole merge | drip (`GITTY_PARTIAL=1`): commit resolved subset | stable | backup as much as possible |
+| stuck / slow pre-commit hooks | `GITTY_COMMIT_TIMEOUT_SEC=N` (opt-in; default unlimited) | stable | kill commit tree; keep index; no push |
 | oversized path blocks push | leave `GITTY_PARTIAL=1` | stable | hold back; push the rest |
 | oversized blob is buried in older unpushed commits | `gittyplunger scan`; plain `gitty` auto-plunges linear ranges | stable | trap original tip; rebuild only local-only history |
 | pre-commit rejects one staged path | hook emits `GITTY_HOLDBACK` records; one aggregate retry holds offenders | stable | clean subset still lands; opaque hooks halt without scan |
@@ -394,7 +403,7 @@ local remotes only.
 | [`docs/gittysnap`](docs/gittysnap%2Emd) | snapshot-first sync |
 | [`docs/gittyplunger`](docs/gittyplunger%2Emd) | buried oversized-blob repair |
 | [`docs/gittyunion`](docs/gittyunion%2Emd) | NDJSON union driver |
-| [`docs/partial-commit`](docs/partial-commit%2Emd) | holdback + drip |
+| [`docs/partial-commit`](docs/partial-commit%2Emd) | holdback + drip + atomic timeout |
 | [`docs/environment`](docs/environment%2Emd) | env |
 | [`docs/hooks`](docs/hooks%2Emd) | repo hooks |
 | [`docs/file-attrs`](docs/file-attrs%2Emd) | `uchg`+owner 1:1 sync (`install-hooks`) |

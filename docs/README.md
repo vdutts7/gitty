@@ -8,7 +8,7 @@
 | [gittysnap.md](gittysnap.md) | snapshot-first multi-machine sync |
 | [gittyplunger.md](gittyplunger.md) | buried oversized-blob repair |
 | [gittyunion.md](gittyunion.md) | NDJSON/JSONL union merge driver |
-| [partial-commit.md](partial-commit.md) | holdback, drip-through, and buried-clog repair |
+| [partial-commit.md](partial-commit.md) | holdback, drip-through, atomic timeout, buried-clog repair |
 | [environment.md](environment.md) | env vars |
 | [hooks.md](hooks.md) | `.hooks/` vs npm-only |
 | [file-flags.md](file-flags.md) | `uchg` 1:1 sync via `install-hooks` |
@@ -25,6 +25,7 @@ gitty "checkpoint" /absolute/path/to/repo
 | Situation | Command |
 |---|---|
 | Normal checkpoint | `gitty` |
+| Bound stuck commit hooks | `gitty` + `GITTY_COMMIT_TIMEOUT_SEC` |
 | Large binaries | `gittylfs` |
 | Dirty submodules | `gittyembedded` |
 | Inspect only | `gittyhealth` |

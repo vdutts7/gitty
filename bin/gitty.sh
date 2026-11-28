@@ -47,9 +47,12 @@ fi
 [[ -n "$_gitty_plunger_cli" ]] && GITTY_PLUNGER="$_gitty_plunger_cli"
 GITTY_PARTIAL=${GITTY_PARTIAL:-1}
 GITTY_PLUNGER=${GITTY_PLUNGER:-1}
-# Path-batch commits (0 = single add -A commit). Budget 0 = no wall-clock cap.
-GITTY_CHUNK_PATHS=${GITTY_CHUNK_PATHS:-80}
-GITTY_COMMIT_BUDGET_SEC=${GITTY_COMMIT_BUDGET_SEC:-90}
+# A commit is one atomic snapshot. The timeout is opt-in because hooks may
+# legitimately be slow; the legacy budget knob remains a compatibility alias.
+if [[ -z "${GITTY_COMMIT_TIMEOUT_SEC+x}" && -n "${GITTY_COMMIT_BUDGET_SEC+x}" ]]; then
+  GITTY_COMMIT_TIMEOUT_SEC="$GITTY_COMMIT_BUDGET_SEC"
+fi
+GITTY_COMMIT_TIMEOUT_SEC=${GITTY_COMMIT_TIMEOUT_SEC:-0}
 
 # ---------- Cleanup handler ----------
 cleanup() {
@@ -680,8 +683,63 @@ gitty_unstage_held_paths() {
 
 gitty_commit_safe() {
   local msg="$1"
+  local timeout_sec="${GITTY_COMMIT_TIMEOUT_SEC:-0}"
   gitty_unstage_held_paths
-  git commit -m "$msg" 2>&1
+  if [[ "$timeout_sec" != <-> ]]; then
+    echo "🔴 - GITTY_COMMIT_TIMEOUT_SEC must be a non-negative integer: $timeout_sec" >&2
+    return 2
+  fi
+  if (( timeout_sec == 0 )); then
+    git commit -m "$msg" 2>&1
+    return $?
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "🔴 - python3 is required when GITTY_COMMIT_TIMEOUT_SEC is enabled" >&2
+    return 2
+  fi
+
+  GITTY_COMMIT_MESSAGE="$msg" python3 - "$timeout_sec" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+timeout = int(sys.argv[1])
+process = subprocess.Popen(
+    ["git", "commit", "-m", os.environ["GITTY_COMMIT_MESSAGE"]],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+)
+try:
+    output, _ = process.communicate(timeout=timeout)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        output, _ = process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        output, _ = process.communicate()
+    sys.stdout.buffer.write(output or b"")
+    if process.returncode == 0:
+        raise SystemExit(0)
+    sys.stdout.buffer.write(
+        (
+            f"🔴 - Commit timed out after {timeout}s; "
+            "commit and push aborted, index preserved\n"
+        ).encode()
+    )
+    raise SystemExit(124)
+
+sys.stdout.buffer.write(output or b"")
+raise SystemExit(process.returncode)
+PY
 }
 
 gitty_holdback_path() {
@@ -1080,112 +1138,44 @@ gitty_bust_readme() {
 }
 
 
-gitty_list_worktree_paths() {
-  _gitty_work_paths=()
-  local p
-  while IFS= read -r -d '' p; do
-    [[ -n "$p" ]] && _gitty_work_paths+=("$p")
-  done < <(
-    { git diff --name-only -z HEAD 2>/dev/null || true
-      git ls-files --others --exclude-standard -z 2>/dev/null || true
-    } 2>/dev/null
-  )
-}
-
-# Commit dirty paths in batches under GITTY_CHUNK_PATHS / GITTY_COMMIT_BUDGET_SEC.
-# Returns 0 always; sets committed / nothing_to_commit like the single-commit path.
-gitty_commit_chunked() {
+# Stage the complete dirty tree and create one snapshot commit. Partial success
+# is reserved for explicit holdback paths, never arbitrary path-count slices.
+gitty_commit_atomic() {
   local msg="$1"
-  local chunk_n="${GITTY_CHUNK_PATHS:-80}"
-  local budget="${GITTY_COMMIT_BUDGET_SEC:-90}"
-  local start=$SECONDS batch=0 i=1 n left
-  local -a paths=() chunk=()
-  local p
-
-  gitty_list_worktree_paths
-  paths=("${_gitty_work_paths[@]}")
-  n=${#paths[@]}
-
-  if (( n == 0 )); then
-    nothing_to_commit=true
-    echo "🟢 - Nothing to commit (working tree clean)"
-    echo "── hooks: pre-commit ──"
-    echo "🟢 - skipped (nothing to commit)"
-    return 0
+  if [[ -n "${GITTY_CHUNK_PATHS:-}" ]]; then
+    echo "🟡 - GITTY_CHUNK_PATHS is deprecated and ignored; snapshot commits are atomic"
   fi
-
-  # Single-shot path when chunking disabled or tree fits one batch
-  if (( chunk_n <= 0 || n <= chunk_n )); then
-    echo "🟡 - Staging changes in $root_dir..."
-    git add -A || {
-      echo "🔴 - Failed to stage changes" >&2
-      cd "$original_dir"
-      exit 1
-    }
-    gitty_refresh_staged_snapshot
-    [[ -n "${GITTY_DEBUG:-}" ]] && echo "🟡 - post-add staged: ${_gitty_staged_snapshot[*]:-none}" >&2
-    gitty_holdback_offenders
-    if git diff --cached --quiet 2>/dev/null; then
-      if [[ ${#gitty_held_paths[@]} -gt 0 ]]; then
-        echo "🟡 - Nothing committable after holdback; held back ${#gitty_held_paths[@]} path(s)"
-        nothing_to_commit=true
-      else
-        nothing_to_commit=true
-        echo "🟢 - Nothing to commit (working tree clean)"
-      fi
-      return 0
-    fi
-    echo "🟡 - Committing changes..."
-    unsetopt errexit
-    commit_output=$(gitty_commit_safe "$msg")
-    commit_status=$?
-    setopt errexit
-    if [[ $commit_status -eq 0 ]]; then
-      committed=true
-      echo "$commit_output"
-      gitty_report_hooks pre-commit "$commit_output" 0
-    fi
-    return 0
-  fi
-
-  echo "🟡 - Chunking $n path(s) (chunk=$chunk_n budget=${budget}s) in $root_dir..."
-  while (( i <= n )); do
-    if (( budget > 0 && SECONDS - start >= budget )); then
-      echo "🟡 - Commit budget ${budget}s hit after ${batch} chunk commit(s); leftover=$((n - i + 1))"
-      break
-    fi
-    chunk=()
-    while (( i <= n && ${#chunk[@]} < chunk_n )); do
-      chunk+=("${paths[$i]}")
-      i=$((i + 1))
-    done
-    (( ${#chunk[@]} == 0 )) && break
-    batch=$((batch + 1))
-    git reset -q HEAD -- . 2>/dev/null || true
-    git add -- "${chunk[@]}" 2>/dev/null || git add -A -- "${chunk[@]}" || true
-    gitty_refresh_staged_snapshot
-    gitty_holdback_offenders
-    if git diff --cached --quiet 2>/dev/null; then
-      continue
-    fi
-    cmsg="$msg chunk=${batch}"
-    echo "🟡 - Committing chunk ${batch} (${#chunk[@]} path(s))..."
-    unsetopt errexit
-    commit_output=$(gitty_commit_safe "$cmsg")
-    commit_status=$?
-    setopt errexit
-    if [[ $commit_status -eq 0 ]]; then
-      committed=true
-      echo "$commit_output"
-      gitty_report_hooks pre-commit "$commit_output" 0
+  echo "🟡 - Staging changes in $root_dir..."
+  git add -A || {
+    echo "🔴 - Failed to stage changes" >&2
+    cd "$original_dir"
+    exit 1
+  }
+  gitty_refresh_staged_snapshot
+  [[ -n "${GITTY_DEBUG:-}" ]] && echo "🟡 - post-add staged: ${_gitty_staged_snapshot[*]:-none}" >&2
+  gitty_holdback_offenders
+  if git diff --cached --quiet 2>/dev/null; then
+    if [[ ${#gitty_held_paths[@]} -gt 0 ]]; then
+      echo "🟡 - Nothing committable after holdback; held back ${#gitty_held_paths[@]} path(s)"
     else
-      # leave remaining for next run / elimination path below
-      echo "$commit_output" >&2
-      break
+      echo "🟢 - Nothing to commit (working tree clean)"
+      echo "── hooks: pre-commit ──"
+      echo "🟢 - skipped (nothing to commit)"
     fi
-  done
-  left=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-  echo "🟡 - Chunk commit done batches=${batch} remaining_dirty=${left}"
+    nothing_to_commit=true
+    return 0
+  fi
+
+  echo "🟡 - Committing atomic snapshot..."
+  unsetopt errexit
+  commit_output=$(gitty_commit_safe "$msg")
+  commit_status=$?
+  setopt errexit
+  if [[ $commit_status -eq 0 ]]; then
+    committed=true
+    echo "$commit_output"
+    gitty_report_hooks pre-commit "$commit_output" 0
+  fi
 }
 
 gitty_bust_readme
@@ -1195,7 +1185,7 @@ nothing_to_commit=false
 commit_output=""
 commit_status=1
 
-gitty_commit_chunked "$commit_mssg"
+gitty_commit_atomic "$commit_mssg"
 
 if [[ "$committed" == true || "$nothing_to_commit" == true ]]; then
   :
