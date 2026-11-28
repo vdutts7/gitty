@@ -67,6 +67,22 @@ Canonical test: `tests/holdback-reason.smoke.sh`
 🟢 - Partial commit/push from /path/to/repo
 ```
 
+
+## Path chunking
+
+Large dirty trees commit in batches so a long run still lands subsets.
+
+| Knob | Default | Effect |
+|------|---------|--------|
+| `GITTY_CHUNK_PATHS` | `80` | paths per commit; `0` disables (one `git add -A`) |
+| `GITTY_COMMIT_BUDGET_SEC` | `90` | stop starting new chunk commits after N seconds; `0` = no cap |
+
+Holdback still runs inside each batch. Leftover dirty paths stay for the next `gitty` run.
+
+```bash
+GITTY_CHUNK_PATHS=40 GITTY_COMMIT_BUDGET_SEC=120 gitty "backup" /path/to/repo
+```
+
 ## Push retry
 
 - if a file slips past pre-scan (or the host rejects it for another size-related reason):

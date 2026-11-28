@@ -47,6 +47,9 @@ fi
 [[ -n "$_gitty_plunger_cli" ]] && GITTY_PLUNGER="$_gitty_plunger_cli"
 GITTY_PARTIAL=${GITTY_PARTIAL:-1}
 GITTY_PLUNGER=${GITTY_PLUNGER:-1}
+# Path-batch commits (0 = single add -A commit). Budget 0 = no wall-clock cap.
+GITTY_CHUNK_PATHS=${GITTY_CHUNK_PATHS:-80}
+GITTY_COMMIT_BUDGET_SEC=${GITTY_COMMIT_BUDGET_SEC:-90}
 
 # ---------- Cleanup handler ----------
 cleanup() {
@@ -1076,61 +1079,126 @@ gitty_bust_readme() {
   "$bust" "${bust_args[@]}" 2>&1 || true
 }
 
-gitty_bust_readme
 
-echo "🟡 - Staging changes in $root_dir..."
-
-git add -A || {
-  echo "🔴 - Failed to stage changes" >&2
-  cd "$original_dir"
-  exit 1
+gitty_list_worktree_paths() {
+  _gitty_work_paths=()
+  local p
+  while IFS= read -r -d '' p; do
+    [[ -n "$p" ]] && _gitty_work_paths+=("$p")
+  done < <(
+    { git diff --name-only -z HEAD 2>/dev/null || true
+      git ls-files --others --exclude-standard -z 2>/dev/null || true
+    } 2>/dev/null
+  )
 }
-gitty_refresh_staged_snapshot
-[[ -n "${GITTY_DEBUG:-}" ]] && echo "🟡 - post-add staged: ${_gitty_staged_snapshot[*]:-none}" >&2
-gitty_holdback_offenders
 
-if ! git diff --cached --quiet 2>/dev/null; then
-  :
-elif [[ ${#gitty_held_paths[@]} -gt 0 ]]; then
-  echo "🟡 - Nothing committable after holdback; held back ${#gitty_held_paths[@]} path(s)"
-else
-  echo "🟡 - No staged changes"
-fi
+# Commit dirty paths in batches under GITTY_CHUNK_PATHS / GITTY_COMMIT_BUDGET_SEC.
+# Returns 0 always; sets committed / nothing_to_commit like the single-commit path.
+gitty_commit_chunked() {
+  local msg="$1"
+  local chunk_n="${GITTY_CHUNK_PATHS:-80}"
+  local budget="${GITTY_COMMIT_BUDGET_SEC:-90}"
+  local start=$SECONDS batch=0 i=1 n left
+  local -a paths=() chunk=()
+  local p
 
-committed=false
-nothing_to_commit=false
+  gitty_list_worktree_paths
+  paths=("${_gitty_work_paths[@]}")
+  n=${#paths[@]}
 
-echo "🟡 - Committing changes..."
-unsetopt errexit
-commit_output=$(gitty_commit_safe "$commit_mssg")
-commit_status=$?
-setopt errexit
+  if (( n == 0 )); then
+    nothing_to_commit=true
+    echo "🟢 - Nothing to commit (working tree clean)"
+    echo "── hooks: pre-commit ──"
+    echo "🟢 - skipped (nothing to commit)"
+    return 0
+  fi
 
-if [[ $commit_status -eq 0 ]]; then
-  committed=true
-  echo "$commit_output"
-  gitty_report_hooks pre-commit "$commit_output" 0
-elif echo "$commit_output" | grep -qiE 'nothing to commit|no changes added to commit'; then
-  nothing_to_commit=true
-  if [[ "${README_CACHE_BUST:-}" == 1 && -f "$root_dir/README.md" ]]; then
-    echo "🟡 - README_CACHE_BUST=1: force-bump img v= on push-only path..."
-    gitty_bust_readme
-    git add README.md 2>/dev/null || true
+  # Single-shot path when chunking disabled or tree fits one batch
+  if (( chunk_n <= 0 || n <= chunk_n )); then
+    echo "🟡 - Staging changes in $root_dir..."
+    git add -A || {
+      echo "🔴 - Failed to stage changes" >&2
+      cd "$original_dir"
+      exit 1
+    }
+    gitty_refresh_staged_snapshot
+    [[ -n "${GITTY_DEBUG:-}" ]] && echo "🟡 - post-add staged: ${_gitty_staged_snapshot[*]:-none}" >&2
+    gitty_holdback_offenders
+    if git diff --cached --quiet 2>/dev/null; then
+      if [[ ${#gitty_held_paths[@]} -gt 0 ]]; then
+        echo "🟡 - Nothing committable after holdback; held back ${#gitty_held_paths[@]} path(s)"
+        nothing_to_commit=true
+      else
+        nothing_to_commit=true
+        echo "🟢 - Nothing to commit (working tree clean)"
+      fi
+      return 0
+    fi
+    echo "🟡 - Committing changes..."
     unsetopt errexit
-    commit_output=$(git commit -m "README: cache-bust image URLs" 2>&1)
+    commit_output=$(gitty_commit_safe "$msg")
     commit_status=$?
     setopt errexit
     if [[ $commit_status -eq 0 ]]; then
       committed=true
-      nothing_to_commit=false
       echo "$commit_output"
+      gitty_report_hooks pre-commit "$commit_output" 0
     fi
+    return 0
   fi
-  if [[ "$nothing_to_commit" == true ]]; then
-    echo "🟢 - Nothing to commit (working tree clean)"
-    echo "── hooks: pre-commit ──"
-    echo "🟢 - skipped (nothing to commit)"
-  fi
+
+  echo "🟡 - Chunking $n path(s) (chunk=$chunk_n budget=${budget}s) in $root_dir..."
+  while (( i <= n )); do
+    if (( budget > 0 && SECONDS - start >= budget )); then
+      echo "🟡 - Commit budget ${budget}s hit after ${batch} chunk commit(s); leftover=$((n - i + 1))"
+      break
+    fi
+    chunk=()
+    while (( i <= n && ${#chunk[@]} < chunk_n )); do
+      chunk+=("${paths[$i]}")
+      i=$((i + 1))
+    done
+    (( ${#chunk[@]} == 0 )) && break
+    batch=$((batch + 1))
+    git reset -q HEAD -- . 2>/dev/null || true
+    git add -- "${chunk[@]}" 2>/dev/null || git add -A -- "${chunk[@]}" || true
+    gitty_refresh_staged_snapshot
+    gitty_holdback_offenders
+    if git diff --cached --quiet 2>/dev/null; then
+      continue
+    fi
+    cmsg="$msg chunk=${batch}"
+    echo "🟡 - Committing chunk ${batch} (${#chunk[@]} path(s))..."
+    unsetopt errexit
+    commit_output=$(gitty_commit_safe "$cmsg")
+    commit_status=$?
+    setopt errexit
+    if [[ $commit_status -eq 0 ]]; then
+      committed=true
+      echo "$commit_output"
+      gitty_report_hooks pre-commit "$commit_output" 0
+    else
+      # leave remaining for next run / elimination path below
+      echo "$commit_output" >&2
+      break
+    fi
+  done
+  left=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  echo "🟡 - Chunk commit done batches=${batch} remaining_dirty=${left}"
+}
+
+gitty_bust_readme
+
+committed=false
+nothing_to_commit=false
+commit_output=""
+commit_status=1
+
+gitty_commit_chunked "$commit_mssg"
+
+if [[ "$committed" == true || "$nothing_to_commit" == true ]]; then
+  :
 else
   if [[ "${GITTY_NO_STALE_BASE_HEAL:-0}" != "1" ]] \
      && [[ "${_gitty_stale_base_healed:-0}" != "1" ]] \

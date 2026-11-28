@@ -17,7 +17,7 @@
     "bin"
   ],
   "scripts": {
-    "test": "zsh tests/git-dispatch.smoke.sh && zsh tests/hook-extension.smoke.sh && zsh tests/hook-extension-prepush.smoke.sh && zsh tests/hook-extension-edge.smoke.sh && zsh tests/install-hooks.smoke.sh && bash tests/install-hooks.unit.sh && bash tests/npm-tarball.smoke.sh && bash tests/drip-parser.regression.sh && zsh tests/drip-targeted-retry.smoke.sh && zsh tests/prepush-hook-crash.regression.sh && zsh tests/additive-integrate.smoke.sh && bash tests/plunger.smoke.sh && zsh tests/runner-shape.regression.sh && bash tests/handoff-md.regression.sh && bash tests/file-attrs.unit.sh && zsh tests/file-attrs.smoke.sh && bin/gitty.sh --help",
+    "test": "zsh tests/git-dispatch.smoke.sh && zsh tests/hook-extension.smoke.sh && zsh tests/hook-extension-prepush.smoke.sh && zsh tests/hook-extension-edge.smoke.sh && zsh tests/install-hooks.smoke.sh && bash tests/install-hooks.unit.sh && bash tests/npm-tarball.smoke.sh && bash tests/drip-parser.regression.sh && zsh tests/drip-targeted-retry.smoke.sh && zsh tests/prepush-hook-crash.regression.sh && zsh tests/additive-integrate.smoke.sh && bash tests/plunger.smoke.sh && zsh tests/runner-shape.regression.sh && bash tests/handoff-md.regression.sh && zsh tests/path-chunk-budget.smoke.sh && bash tests/file-attrs.unit.sh && zsh tests/file-attrs.smoke.sh && bin/gitty.sh --help",
     "test:prepush-crash": "zsh tests/prepush-hook-crash.regression.sh",
     "test:file-attrs": "bash tests/file-attrs.unit.sh && zsh tests/file-attrs.smoke.sh",
     "test:dispatch": "zsh tests/git-dispatch.smoke.sh",
@@ -33,7 +33,8 @@
     "test:drip-parser": "bash tests/drip-parser.regression.sh",
     "test:prepush": "zsh tests/hook-extension-prepush.smoke.sh",
     "test:edge": "zsh tests/hook-extension-edge.smoke.sh",
-    "test:tarball": "bash tests/npm-tarball.smoke.sh"
+    "test:tarball": "bash tests/npm-tarball.smoke.sh",
+    "test:chunk": "zsh tests/path-chunk-budget.smoke.sh"
   },
   "keywords": [
     "git",
